@@ -1,4 +1,4 @@
-from basic_agent import run_blog_agent
+from blog_agent import run_blog_agent
 
 
 def main():
