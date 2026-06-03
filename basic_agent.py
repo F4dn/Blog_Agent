@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import operator
 import os
-import base64
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, TypedDict
 
+from image_generation import generate_image_bytes, normalize_image_path
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
 from langgraph.constants import Send
@@ -27,13 +27,6 @@ try:
     from langchain_community.tools.tavily_search import TavilySearchResults
 except ImportError:  # Optional dependency
     TavilySearchResults = None
-
-try:
-    from google import genai
-    from google.genai import types as genai_types
-except ImportError:  # Optional dependency
-    genai = None
-    genai_types = None
 
 
 class Task(BaseModel):
@@ -482,57 +475,6 @@ def decide_images(state: BlogState) -> BlogState:
     }
 
 
-def _gemini_image_client() -> Any:
-    if genai is None:
-        return None
-
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        return None
-
-    return genai.Client(api_key=api_key)
-
-
-def _extract_image_bytes(response: Any) -> bytes | None:
-    candidates = getattr(response, "candidates", None) or []
-    for candidate in candidates:
-        content = getattr(candidate, "content", None)
-        parts = getattr(content, "parts", None) or []
-        for part in parts:
-            inline_data = getattr(part, "inline_data", None)
-            if inline_data is not None and getattr(inline_data, "data", None):
-                data = inline_data.data
-                return data if isinstance(data, bytes) else base64.b64decode(data)
-
-    parts = getattr(response, "parts", None) or []
-    for part in parts:
-        inline_data = getattr(part, "inline_data", None)
-        if inline_data is not None and getattr(inline_data, "data", None):
-            data = inline_data.data
-            return data if isinstance(data, bytes) else base64.b64decode(data)
-
-    return None
-
-
-def _gemini_generate_image_bytes(prompt: str) -> bytes:
-    client = _gemini_image_client()
-    if client is None or genai_types is None:
-        raise RuntimeError(
-            "Missing google-genai package or GEMINI_API_KEY/GOOGLE_API_KEY."
-        )
-
-    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=genai_types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
-    )
-    image_bytes = _extract_image_bytes(response)
-    if not image_bytes:
-        raise RuntimeError("Gemini response did not contain image bytes.")
-    return image_bytes
-
-
 def _image_failure_blockquote(spec: ImageSpec, error: str) -> str:
     return (
         f"> Image unavailable: {spec.alt}\n"
@@ -551,14 +493,13 @@ def generate_and_place_images(state: BlogState) -> BlogState:
         image_dir.mkdir(parents=True, exist_ok=True)
 
     for spec in specs:
-        filename = spec.filename
-        if Path(filename).suffix == "":
-            filename = f"{filename}.png"
-        output_path = image_dir / filename
+        output_path = normalize_image_path(spec.filename, image_dir=image_dir)
 
         try:
             if not output_path.exists():
-                output_path.write_bytes(_gemini_generate_image_bytes(spec.prompt))
+                output_path.write_bytes(
+                    generate_image_bytes(spec.prompt, size=spec.size)
+                )
             replacement = f"![{spec.alt}]({output_path})\n\n*{spec.caption}*"
         except Exception as exc:
             replacement = _image_failure_blockquote(spec, str(exc))
